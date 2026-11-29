@@ -5,8 +5,9 @@ Panels
       from scratch; lines join the two paragraphs of a matched pair, diamonds show mean +/- SD.
   (b) Within-pair time ratio (draft / scratch), normalised by text length and by the number of triples that
       gpt-6-luna generated for the paragraph; geometric mean with 95% confidence interval.
-  (c) For each of the 20 paragraphs, the share of the gpt-6-luna triples that are kept unchanged, changed or
-      deleted when they are compared with the final graph.
+  (c) For each of the 20 paragraphs, the number of gpt-6-luna triples deleted (left of zero) and the triples of the
+      final graph (right of zero): gpt-6-luna triples kept unchanged, gpt-6-luna triples changed, and added triples;
+      the top bar shows the means, with brackets for the size of the generated and of the final graph.
 
 Comparison of a generated graph with a final graph
   Triples are compared one by one. A blank node is identified by the statement that points to it and by its
@@ -21,7 +22,8 @@ Comparison of a generated graph with a final graph
     - remaining entities with a similar label and a shared neighbour are treated as renamed.
   A generated triple without an exact match counts as changed when a final triple differs from it in only one of
   its three positions, otherwise as deleted; each final triple is used once, and type triples of two different
-  subjects are not paired (they count as one deleted and one added triple).
+  subjects are not paired (they count as one deleted and one added triple). Final triples left without a
+  counterpart count as added.
 
 Inputs (relative to the repository root)
   benchmarks/effort_study/annotation_log.csv  pair, condition (llm_draft or from_scratch), number of words and active
@@ -52,6 +54,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import FancyBboxPatch, Rectangle  # noqa: E402
+from matplotlib.transforms import blended_transform_factory  # noqa: E402
 from rdflib import BNode, Graph, URIRef  # noqa: E402
 from rdflib.namespace import DCTERMS, RDF, SKOS  # noqa: E402
 from scipy import stats  # noqa: E402
@@ -321,15 +324,16 @@ class Aligner:
 
 
 def edit_shares(aligner, draft_ttl, paragraph):
-    """Shares of the draft triples kept, changed and deleted against the paragraph's final graph."""
+    """Shares and counts of the draft triples kept, changed and deleted, and of the final triples added."""
     final = aligner.canonical(Graph().parse(data=paragraph["rdf_graph_turtle"], format="turtle"))
     draft = aligner.canonical(Graph().parse(data=draft_ttl, format="turtle"))
     abbreviations = abbreviations_of(Graph().parse(data=paragraph["rdf_graph_turtle"], format="turtle"), paragraph["text"])
     aligned = aligner.align(draft, final, abbreviations)
     result = compare_graphs(aligned, final, residual_renames(aligned, final))
     n = len(result["draft"])
+    counts = {k + "_n": len(result[k]) for k in ("kept", "changed", "deleted", "added")}
     return {"kept": len(result["kept"]) / n, "changed": len(result["changed"]) / n, "deleted": len(result["deleted"]) / n,
-            "added": len(result["added"]) / len(result["final"])}
+            "added": len(result["added"]) / len(result["final"]), "generated_n": n, "final_n": len(result["final"]), **counts}
 
 
 # ---------------------------------------------------------------- data
@@ -402,6 +406,8 @@ def summarise(data):
     data["edit_rows"] = rows
     data["edit_mean_sd"] = {k: (statistics.mean([r[k] for r in rows]) * 100, statistics.stdev([r[k] for r in rows]) * 100)
                             for k in ("kept", "changed", "deleted", "added")}
+    data["edit_count_mean"] = {k: statistics.mean([r[k + "_n"] for r in rows])
+                               for k in ("deleted", "kept", "changed", "added", "generated", "final")}
     return data
 
 
@@ -416,14 +422,19 @@ def report(data):
     for k, (mean, sd) in data["edit_mean_sd"].items():
         base = "final" if k == "added" else MODEL
         print(f"{k:8} {mean:5.1f} +/- {sd:4.1f} % of {base} triples (mean over {len(data['edit_rows'])} paragraphs)")
+    keys = ("deleted", "kept", "changed", "added", "generated", "final")
+    print("mean triples per paragraph:", ", ".join(f"{k} {data['edit_count_mean'][k]:.1f}" for k in keys))
+    print("totals over the paragraphs:", ", ".join(f"{k} {sum(r[k + '_n'] for r in data['edit_rows'])}" for k in keys))
+    for r in data["edit_rows"]:
+        print(f"  {r['label']}: " + ", ".join(f"{k} {r[k + '_n']}" for k in keys))
 
 
 # ---------------------------------------------------------------- figure
 
 SURFACE, INK, INK_2, MUTED, GRID, BASELINE = "#ffffff", "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7"
 DRAFT, SCRATCH = "#2a78d6", "#eb6834"
-KEPT, CHANGED, DELETED = "#1baf7a", "#eda100", "#e87ba4"
-TEXT_ON = {KEPT: "#ffffff", CHANGED: "#0b0b0b", DELETED: "#ffffff"}
+KEPT, CHANGED, DELETED, ADDED = "#1baf7a", "#eda100", "#e87ba4", "#008300"
+TEXT_ON = {KEPT: "#ffffff", CHANGED: "#0b0b0b", DELETED: "#ffffff", ADDED: "#ffffff"}
 WIDTH, HEIGHT = 7.2, 5.45  # inches; fits the full text width of a two-column journal page
 
 
@@ -484,11 +495,55 @@ def draw_figure(data, out_path):
                         text.remove()  # a label that does not fit is left out rather than clipped
             x += value
 
-    def legend_row(ax, y, items):
+    def stack(ax, y, height, direction, parts, colours, radius_pt=None, labels=None):
+        """Bar growing from the baseline x = 0 to the right (direction +1) or the left (-1), split into parts.
+        The outer end is rounded, the end at the baseline is square, and parts are separated by a 1 pt gap."""
+        total = sum(parts)
+        if total <= 0:
+            return
+        px_x, px_y = px_per_unit(ax)
+        radius = (height / 2) * px_y / px_x if radius_pt is None else radius_pt * points / px_x
+        gap = 1.0 * points / px_x
+        # the clip box reaches past the baseline by the radius, so that only the outer end is rounded
+        clip = FancyBboxPatch((-radius if direction > 0 else -total, y - height / 2), total + radius, height,
+                              boxstyle=f"round,pad=0,rounding_size={radius}", mutation_aspect=px_x / px_y,
+                              transform=ax.transData, facecolor="none", edgecolor="none")
+        ax.add_patch(clip)
+        renderer = fig.canvas.get_renderer()
+        nonzero = [i for i, v in enumerate(parts) if v > 0]
+        x = 0.0
+        for i, (value, colour) in enumerate(zip(parts, colours)):
+            if value <= 0:
+                continue
+            inner = x + direction * gap / 2
+            outer = x + direction * (value - (gap / 2 if i != nonzero[-1] else 0))
+            x0, x1 = min(inner, outer), max(inner, outer)
+            block = Rectangle((x0, y - height / 2), x1 - x0, height, facecolor=colour, edgecolor="none", linewidth=0)
+            ax.add_patch(block)
+            block.set_clip_path(clip)
+            if labels and labels[i]:
+                text = ax.text(x0 + 4 * points / px_x, y, labels[i], ha="left", va="center", fontsize=6.3, color=TEXT_ON[colour])
+                width = text.get_window_extent(renderer).width
+                if width + 8 * points > (x1 - x0) * px_x:
+                    if width + 3 * points <= (x1 - x0) * px_x:
+                        text.set_x((x0 + x1) / 2)
+                        text.set_ha("center")
+                    else:
+                        text.remove()
+            x += direction * value
+
+    def bracket(ax, x0, x1, y, side, text):
+        """Bracket from x0 to x1 at height y, its ends turned towards the bar; side -1 is above the bar, +1 below."""
+        dy = -side * 0.15
+        ax.plot([x0, x0, x1, x1], [y + dy, y, y, y + dy], color=MUTED, linewidth=0.7, clip_on=False, zorder=3)
+        ax.text((x0 + x1) / 2, y + side * 0.07, text, ha="center", va="bottom" if side < 0 else "top", fontsize=6.3,
+                color=INK_2, zorder=4, bbox=dict(boxstyle="square,pad=0.12", facecolor=SURFACE, edgecolor="none"))
+
+    def legend_row(ax, y, items, x_start=0.0):
         fig.canvas.draw()
         px_x, px_y = px_per_unit(ax)
         side = 6.5 * points
-        x = 0.0
+        x = x_start
         for text, colour in items:
             ax.add_patch(Rectangle((x, y - side / px_y / 2), side / px_x, side / px_y, facecolor=colour, edgecolor="none", clip_on=False))
             label = ax.text(x + (side + 3 * points) / px_x, y, text, va="center", ha="left", fontsize=6.5, color=INK)
@@ -560,29 +615,44 @@ def draw_figure(data, out_path):
     ax.text(1.11, 1.62, "draft slower →", ha="left", va="center", fontsize=6.3, color=MUTED)
     panel_title(ax, "b", "Time ratio within the ten pairs")
 
-    # (c) generated triples kept / changed / deleted per paragraph
+    # (c) from the gpt-6-luna graph to the final graph, in triples: deleted left of zero; kept, changed, added right of it
     ax = axes_at(4.25, 0.52, 2.8, 4.5)
     keep_spines(ax, ("bottom",))
     edit_rows = data["edit_rows"]
-    ax.set_xlim(0, 100)
-    ax.set_ylim(len(edit_rows) + 2.6, -0.7)
-    ax.set_xticks([0, 25, 50, 75, 100])
-    ax.set_xticklabels(["0%", "25%", "50%", "75%", "100%"])
+    left = max(r["deleted_n"] for r in edit_rows)
+    right = max(r["kept_n"] + r["changed_n"] + r["added_n"] for r in edit_rows)
+    x_lo, x_hi = -(10 * math.ceil(left / 10) + 5), 10 * math.ceil(right / 10) + 5
+    first_row, y_mean, h_mean = 3.3, 1.25, 0.8
+    ax.set_xlim(x_lo, x_hi)
+    ax.set_ylim(first_row + len(edit_rows) - 1 + 0.7, -0.7)
+    ticks = [t for t in range(-1000, 1001, 50) if x_lo <= t <= x_hi]
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([str(abs(t)) for t in ticks])
     ax.xaxis.grid(True, color=GRID, linewidth=0.6)
     ax.set_axisbelow(True)
+    ax.axvline(0, color=BASELINE, linewidth=1.0, zorder=1)
     ax.set_yticks([])
+    ax.set_xlabel("Triples per paragraph")
     fig.canvas.draw()
+    at_left = blended_transform_factory(ax.transAxes, ax.transData)
     for i, row in enumerate(edit_rows):
-        y = i + 2.4
-        segmented_bar(ax, y, 0.5, [row["kept"] * 100, row["changed"] * 100, row["deleted"] * 100], [KEPT, CHANGED, DELETED])
-        ax.text(-1.5, y, row["label"], ha="right", va="center", fontsize=6.2, color=INK_2)
-    means = data["edit_mean_sd"]
-    shares = [means[k][0] for k in ("kept", "changed", "deleted")]
-    segmented_bar(ax, 0.55, 1.0, [v * 100 / sum(shares) for v in shares], [KEPT, CHANGED, DELETED], round_ends=False,
-                  labels=[f"{means[k][0]:.0f} ± {means[k][1]:.0f}%" for k in ("kept", "changed", "deleted")])
-    ax.text(-1.5, 0.55, f"Mean ± SD\n(n = {len(edit_rows)})", ha="right", va="center", fontsize=6.2, color=INK, linespacing=1.05)
-    panel_title(ax, "c", f"{MODEL} triples against the final graphs")
-    legend_row(ax, -0.37, (("kept unchanged", KEPT), ("changed", CHANGED), ("deleted", DELETED)))
+        y = first_row + i
+        stack(ax, y, 0.5, -1, [row["deleted_n"]], [DELETED])
+        stack(ax, y, 0.5, +1, [row["kept_n"], row["changed_n"], row["added_n"]], [KEPT, CHANGED, ADDED])
+        ax.text(-0.015, y, row["label"], transform=at_left, ha="right", va="center", fontsize=6.2, color=INK_2)
+    m = data["edit_count_mean"]
+    stack(ax, y_mean, h_mean, -1, [m["deleted"]], [DELETED], radius_pt=3.0, labels=[f"{m['deleted']:.0f}"])
+    stack(ax, y_mean, h_mean, +1, [m["kept"], m["changed"], m["added"]], [KEPT, CHANGED, ADDED], radius_pt=3.0,
+          labels=[f"{m[k]:.0f}" for k in ("kept", "changed", "added")])
+    ax.text(-0.015, y_mean, f"Mean\n(n = {len(edit_rows)})", transform=at_left, ha="right", va="center", fontsize=6.2,
+            color=INK, linespacing=1.05)
+    bracket(ax, -m["deleted"], m["kept"] + m["changed"], y_mean - h_mean / 2 - 0.2, -1,
+            f"generated by {MODEL}: {m['generated']:.0f} triples")
+    bracket(ax, 0, m["kept"] + m["changed"] + m["added"], y_mean + h_mean / 2 + 0.2, +1,
+            f"final graph: {m['final']:.0f} triples")
+    panel_title(ax, "c", f"From {MODEL} graphs to the final graphs")
+    legend_row(ax, -0.37, (("deleted", DELETED), ("kept unchanged", KEPT), ("changed", CHANGED), ("added", ADDED)),
+               x_start=x_lo)
 
     fig.savefig(out_path, dpi=300)
     plt.close(fig)
