@@ -46,7 +46,9 @@ Illustration of the high-level structure of the soil health KG:
 
 We utilized a pipeline that incorporates LLMs for the extraction of relevant information from the source text, followed by post-processing and alignment with established ontologies:
 
-![Text2KG pipeline](imgs/text2KG.svg)
+![Workflow from soil health reports through GPT-5 extraction, human review, and knowledge graph validation](imgs/text2KG.svg)
+
+**Figure 1. Construction and validation of the soil health knowledge graph.** Box colors identify scripts (blue), LLM calls (purple), manual prompt engineering (amber), knowledge engineers (green), and soil scientists (rose). Green and rose together indicate joint human work, with blue outlines where scripts assist.
 
 ---
 
