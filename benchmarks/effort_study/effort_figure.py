@@ -26,12 +26,11 @@ Comparison of a generated graph with a final graph
   counterpart count as added.
 
 Inputs (relative to the repository root)
-  benchmarks/effort_study/annotation_log.csv  pair, condition (llm_draft or from_scratch), number of words and active
-                                              annotation time of each study paragraph, in the order of annotation
-  benchmarks/text_RDF_gs.json                 text and final graph of each paragraph; the 20 study paragraphs follow
-                                              the 105 paragraphs of the benchmark, in the order of the log (checked
-                                              against the number of words in the log)
-  eval_graphs/RDF_LLMs_raw.json               gpt-6-luna output (matched to the paragraphs by text)
+  benchmarks/effort_study/effort_study_annotations.json  paragraph IDs, pairs, conditions, text, final graphs,
+                                                         and the gpt-6-luna drafts used during annotation
+  benchmarks/effort_study/annotation_log.csv  active annotation times joined by ID, with word counts checked
+  eval_graphs/RDF_LLMs_raw.json               gpt-6-luna predictions for the from-scratch paragraphs, used only
+                                              for the comparisons in panels (b) and (c)
   in_ontovocabs/properties.csv, in_ontovocabs/prop_mapping.csv
 
 Usage (from the repository root)
@@ -63,7 +62,6 @@ SHE = "https://soilwise-he.github.io/soil-health#"
 AGRONTOLOGY = "http://aims.fao.org/aos/agrontology#"
 BIB = DCTERMS.BibliographicResource
 MODEL = "gpt-6-luna"
-FIRST_STUDY_ITEM = 105  # index of the first study paragraph in benchmarks/text_RDF_gs.json
 
 # Relationship mapping of the paper (Table 1): natural-language relationship -> ontology property.
 TABLE1 = {
@@ -339,32 +337,44 @@ def edit_shares(aligner, draft_ttl, paragraph):
 # ---------------------------------------------------------------- data
 
 def load_study(repo):
-    """Collect everything the figure needs.
+    """Join study annotations to recorded times by ID and obtain the comparison graphs for both conditions."""
+    study_dir = repo / "benchmarks" / "effort_study"
+    with (study_dir / "effort_study_annotations.json").open(encoding="utf-8") as source:
+        items = json.load(source)["dataset"]
+    with (study_dir / "annotation_log.csv").open(newline="", encoding="utf-8") as source:
+        log = list(csv.DictReader(source))
+    paragraphs = {item["id"]: item for item in items}
+    if len(paragraphs) != len(items) or len(paragraphs) != len(log) or paragraphs.keys() != {r["id"] for r in log}:
+        raise SystemExit("Study annotations and annotation log must contain the same unique paragraph IDs")
 
-    The annotation log gives the pair, condition, number of words and active time of each study paragraph, in the
-    order of annotation. The paragraphs were appended to text_RDF_gs.json in that order, after the 105 paragraphs of
-    the benchmark; each item must have the number of words that the log lists, so that a misplaced item stops the script."""
-    log = sorted(csv.DictReader(open(repo / "benchmarks" / "effort_study" / "annotation_log.csv", encoding="utf-8")),
-                 key=lambda row: int(row["step"]))
-    dataset = json.load(open(repo / "benchmarks" / "text_RDF_gs.json", encoding="utf-8"))["dataset"]
-    items = dataset[FIRST_STUDY_ITEM:FIRST_STUDY_ITEM + len(log)]
-    if len(items) != len(log):
-        raise SystemExit(f"text_RDF_gs.json has {len(items)} items from item {FIRST_STUDY_ITEM} on, the log {len(log)} paragraphs")
-    paragraphs, seconds = {}, {}
-    for index, (row, item) in enumerate(zip(log, items), start=FIRST_STUDY_ITEM):
-        words = len(item["text"].split())
-        if words != int(row["words"]):
-            raise SystemExit(f"item {index} of text_RDF_gs.json has {words} words, the log {row['words']} for {row['id']}")
-        paragraphs[row["id"]] = dict(pair=row["pair"], condition=row["condition"], words=words, text=item["text"],
-                                     rdf_graph_turtle=item["rdf_graph_turtle"])
+    seconds = {}
+    for row in log:
+        pid = row["id"]
+        item = paragraphs[pid]
+        if (item["pair"], item["condition"], item["step"]) != (row["pair"], row["condition"], int(row["step"])):
+            raise SystemExit(f"Pair, condition or step disagrees with the annotation log for {pid}")
+        if len(item["text"].split()) != int(row["words"]):
+            raise SystemExit(f"Paragraph word count disagrees with the annotation log for {pid}")
         minutes, secs = row["active_time_mm:ss"].split(":")
-        seconds[row["id"]] = int(minutes) * 60 + float(secs)
-    by_text = {normalise_text(m["text"]): pid for pid, m in paragraphs.items()}
+        seconds[pid] = int(minutes) * 60 + float(secs)
+
     generated = {}
-    for entry in json.load(open(repo / "eval_graphs" / "RDF_LLMs_raw.json", encoding="utf-8"))["generated_RDF"]:
-        pid = by_text.get(normalise_text(entry["text"]))
-        if pid and entry.get(MODEL, "").strip():
-            generated[pid] = entry[MODEL]
+    scratch_by_text = {}
+    for pid, item in paragraphs.items():
+        if item["condition"] == "llm_draft":
+            if item.get(MODEL, "").strip():
+                generated[pid] = item[MODEL]
+        elif item["condition"] == "from_scratch":
+            scratch_by_text[normalise_text(item["text"])] = pid
+        else:
+            raise SystemExit(f"Unknown annotation condition for {pid}: {item['condition']}")
+    with (repo / "eval_graphs" / "RDF_LLMs_raw.json").open(encoding="utf-8") as source:
+        for entry in json.load(source)["generated_RDF"]:
+            pid = scratch_by_text.get(normalise_text(entry["text"]))
+            if pid and entry.get(MODEL, "").strip():
+                if pid in generated:
+                    raise SystemExit(f"Multiple {MODEL} predictions match from-scratch paragraph {pid}")
+                generated[pid] = entry[MODEL]
     missing = sorted(set(paragraphs) - set(generated))
     if missing:
         raise SystemExit(f"no {MODEL} output for: {', '.join(missing)}")
@@ -374,10 +384,11 @@ def load_study(repo):
     arm = {(m["pair"], m["condition"]): pid for pid, m in paragraphs.items()}
     per_paragraph = {}
     for pid, m in paragraphs.items():
+        words = len(m["text"].split())
         n_generated = len(Graph().parse(data=generated[pid], format="turtle"))
-        per_paragraph[pid] = dict(minutes_per_100_words=seconds[pid] / 60 / m["words"] * 100,
+        per_paragraph[pid] = dict(minutes_per_100_words=seconds[pid] / 60 / words * 100,
                                   seconds_per_generated_triple=seconds[pid] / n_generated, generated_triples=n_generated,
-                                  words=m["words"], **edit_shares(aligner, generated[pid], m))
+                                  words=words, **edit_shares(aligner, generated[pid], m))
     return {"pairs": pairs, "arm": arm, "paragraphs": per_paragraph}
 
 
@@ -435,7 +446,7 @@ SURFACE, INK, INK_2, MUTED, GRID, BASELINE = "#ffffff", "#0b0b0b", "#52514e", "#
 DRAFT, SCRATCH = "#2a78d6", "#eb6834"
 KEPT, CHANGED, DELETED, ADDED = "#1baf7a", "#eda100", "#e87ba4", "#008300"
 TEXT_ON = {KEPT: "#ffffff", CHANGED: "#0b0b0b", DELETED: "#ffffff", ADDED: "#ffffff"}
-WIDTH, HEIGHT = 7.2, 5.45  # inches; fits the full text width of a two-column journal page
+WIDTH, HEIGHT = 7.2, 4.55  # inches; fits the full text width of a two-column journal page
 
 
 def draw_figure(data, out_path):
@@ -553,7 +564,7 @@ def draw_figure(data, out_path):
     pairs, arm, par = data["pairs"], data["arm"], data["paragraphs"]
 
     # (a) minutes per 100 words, paired
-    ax = axes_at(0.55, 3.22, 2.9, 1.8)
+    ax = axes_at(0.43, 2.50, 3.04, 1.77)
     keep_spines(ax, ("left",))
     ax.set_xlim(-0.75, 1.75)
     ax.set_ylim(0, 30)
@@ -585,7 +596,7 @@ def draw_figure(data, out_path):
     panel_title(ax, "a", "Annotation time in the study")
 
     # (b) time ratio within pairs
-    ax = axes_at(0.55, 0.52, 2.9, 1.95)
+    ax = axes_at(0.43, 0.39, 3.04, 1.63)
     keep_spines(ax, ("bottom",))
     ax.set_xscale("log")
     ax.set_xlim(0.22, 2.4)
@@ -616,13 +627,13 @@ def draw_figure(data, out_path):
     panel_title(ax, "b", "Time ratio within the ten pairs")
 
     # (c) from the gpt-6-luna graph to the final graph, in triples: deleted left of zero; kept, changed, added right of it
-    ax = axes_at(4.25, 0.52, 2.8, 4.5)
+    ax = axes_at(4.00, 0.39, 3.10, 3.88)
     keep_spines(ax, ("bottom",))
     edit_rows = data["edit_rows"]
     left = max(r["deleted_n"] for r in edit_rows)
     right = max(r["kept_n"] + r["changed_n"] + r["added_n"] for r in edit_rows)
     x_lo, x_hi = -(10 * math.ceil(left / 10) + 5), 10 * math.ceil(right / 10) + 5
-    first_row, y_mean, h_mean = 3.3, 1.25, 0.8
+    first_row, y_mean, h_mean = 3.45, 1.48, 0.86
     ax.set_xlim(x_lo, x_hi)
     ax.set_ylim(first_row + len(edit_rows) - 1 + 0.7, -0.7)
     ticks = [t for t in range(-1000, 1001, 50) if x_lo <= t <= x_hi]
