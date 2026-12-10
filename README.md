@@ -2,7 +2,7 @@
 
 [![License: CC BY 4.0](https://img.shields.io/badge/License-CC%20BY%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by/4.0/)
 [![Zenodo DOI](https://zenodo.org/badge/doi/10.5281/zenodo.14936019.svg)](https://doi.org/10.5281/zenodo.14936019)
-![Python](https://img.shields.io/badge/python-3.8%2B-blue)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11-blue)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/soilwise-he/soil-health-knowledge-graph)
 
 <p>
@@ -61,7 +61,7 @@ To assess the quality of LLM-generated RDF triples, we compare them against huma
 
 ### Evaluation Metrics
 
-The metrics are implemented in [`eval_graphs/graph_matching.py`](eval_graphs/graph_matching.py) and used in the pipeline notebook [`KGC_pipeline.ipynb`](KGC_pipeline.ipynb):
+The metrics are implemented in [`eval_graphs/graph_matching.py`](eval_graphs/graph_matching.py) (BIGS in [`eval_graphs/bigs.py`](eval_graphs/bigs.py)) and used in the pipeline notebook [`KGC_pipeline.ipynb`](KGC_pipeline.ipynb):
 
 | Metric | Description |
 | ------ | ----------- |
@@ -72,8 +72,9 @@ The metrics are implemented in [`eval_graphs/graph_matching.py`](eval_graphs/gra
 | **G-BLEU** | Graph-level BLEU score for evaluating the quality of generated triples using n-gram precision |
 | **G-BERTScore** | Semantic similarity between predicted and gold edges using contextualized BERT embeddings with optimal bipartite matching |
 | **Graph Edit Distance (GED)** | Minimum number of node/edge insertions, deletions, and substitutions needed to transform the predicted graph into the gold graph (normalized) |
+| **BIGS** | Bidirectional Graph Similarity ([Lermanda et al., ESWC 2026](https://doi.org/10.1007/978-3-032-25156-5_2)), which needs no gold graph: it compares each graph, generated or gold, with its source paragraph. Coverage is the mean cosine distance from each source sentence to its closest verbalized triple; fidelity is the mean distance from each triple to its closest sentence (all-mpnet-base-v2 embeddings; lower is better) |
 
-These metrics provide complementary views: exact matching (Precision/Recall/F1), surface-level similarity (ROUGE/BLEU), semantic similarity (BERTScore), and structural similarity (GED).
+These metrics provide complementary views: exact matching (Precision/Recall/F1), surface-level similarity (ROUGE/BLEU), semantic similarity (BERTScore), structural similarity (GED), and alignment with the source text (BIGS).
 
 ---
 
@@ -83,28 +84,40 @@ These metrics provide complementary views: exact matching (Precision/Recall/F1),
 .
 ├── LICENSE
 ├── README.md
-├── requirements.txt          # Python dependencies
-├── KGC_pipeline.ipynb        # Jupyter notebook demonstrating the full KG‑construction pipeline
-├── scripts/uk2us.py          # Utility script (UK ↔ US spelling normalizer)
+├── requirements.txt                       # Python dependencies
+├── KGC_pipeline.ipynb                     # Jupyter notebook demonstrating the full KG‑construction pipeline
+├── scripts/
+│   ├── uk2us.py                           # Utility script (UK ↔ US spelling normalizer)
+│   ├── build_widoco.py                    # Builds the documentation site with WIDOCO
+│   └── patch_widoco_property_entries.py   # WIDOCO rendering fixes, applied by build_widoco.py
+├── .github/workflows/pages.yml            # Builds and publishes the documentation site
 │
-├── top_level_KG.ttl          # High-level structure of the SHKG, derived from the conceptual model (RDF/Turtle)
-├── soil_health_KG.ttl        # Full Soil Health KG (RDF/Turtle)
-├── soil_health_SKOS.ttl      # SKOS version of SHKG for publishing on AgroPortal (RDF/Turtle)
-├── shKG_metadata.ttl         # Metadata describing the KG
-├── example_SWR.trig          # Example SoilWise knowledge repository (TriG)
+├── top_level_KG.ttl                       # High-level structure of the SHKG, derived from the conceptual model (RDF/Turtle)
+├── soil_health_KG.ttl                     # Full Soil Health KG (RDF/Turtle)
+├── soil_health_SKOS.ttl                   # SKOS version of SHKG for publishing on AgroPortal (RDF/Turtle)
+├── shKG_metadata.ttl                      # Metadata describing the KG
+├── bibliographic_resources_metadata.ttl   # Metadata of the cited publications, merged into the KG files (RDF/Turtle)
 │
-├── CQs_sparql_queries/       # SPARQL queries translated from competency questions
-├── ex_ontovocabs/            # Linked external vocabularies & thesauri
-├── in_ontovocabs/            # Imported ontologies & schemas
-├── kg_validation/            # Raw KG validation results
+├── CQs_sparql_queries/                    # SPARQL queries translated from competency questions
+├── ex_ontovocabs/                         # Linked external vocabularies & thesauri
+├── in_ontovocabs/                         # Imported ontologies & schemas
+│   ├── ontology.ttl                       # Ontology underpinning the SHKG, built from the CSV files (RDF/Turtle)
+│   ├── classes.csv                        # Classes with URIs and labels
+│   ├── properties.csv                     # Properties with URIs and labels
+│   └── prop_mapping.csv                   # Pairs of inverse properties, used to add inverse triples
+├── kg_validation/                         # Raw KG validation results
 ├── benchmarks/
-│   ├── text_RDF_gs.json       # Text-to-RDF gold standard benchmark
-│   └── CQs_SPARQL_ea.json     # Competency question, SPARQL query, and expected answer dataset for KG validation
+│   ├── text_RDF_gs.json                   # Text-to-RDF gold standard benchmark
+│   ├── CQs_SPARQL_ea.json                 # Competency question, SPARQL query, and expected answer dataset for KG validation
+│   └── effort_study/                      # Annotation effort study (from scratch vs. from an LLM draft)
+│       ├── annotation_log.csv             # Active annotation time per paragraph
+│       ├── effort_study_annotations.json  # Study paragraphs with their final graphs and the gpt-6-luna graphs
+│       └── effort_figure.py               # Draws the figure of the effort study
 ├── eval_graphs/
-│   ├── graph_matching.py      # Graph matching metrics (P/R/F1, ROUGE, BLEU, BERTScore, GED)
-│   └── RDF_LLMs_raw.json      # Raw LLM-generated RDF triples for evaluation
-├── imgs/
-└── …
+│   ├── graph_matching.py                  # Graph matching metrics (P/R/F1, ROUGE, BLEU, BERTScore, GED)
+│   ├── bigs.py                            # Bidirectional Graph Similarity (BIGS) metric
+│   └── RDF_LLMs_raw.json                  # Raw LLM-generated RDF triples for evaluation
+└── imgs/                                  # Figures shown in this README
 ```
 
 ---
@@ -144,9 +157,8 @@ These metrics provide complementary views: exact matching (Precision/Recall/F1),
    * Turtle syntax check & repair
    * Ontology alignment, entity normalization & relation disambiguation
    * KG enrichment (invertible relations, external vocabularies)
-   * KG evaluation (triple-matching P/R/F1, G-ROUGE, G-BLEU, G-BERTScore, GED)
+   * KG evaluation (triple-matching P/R/F1, G-ROUGE, G-BLEU, G-BERTScore, GED, BIGS)
    * KG validation (by competency questions)
-   * Example SoilWise knowledge repository (interlink with harvested Zenodo metadata records)
 
 ---
 
@@ -240,7 +252,7 @@ The KG is enriched by interlinking to controlled vocabularies and thesauri in th
 
 ## 💡 Usecases
 
-1. **Semantic Backbone** for a broader SoilWise knowledge repository, an [example](https://github.com/soilwise-he/soil-health-knowledge-graph/blob/main/example_SWR.trig) of interlinking with harvested Zenodo metadata records is provided.
+1. **Semantic Backbone** for a broader SoilWise knowledge repository; see the SoilWise instance at [https://voc.soilwise-he.containers.wur.nl/](https://voc.soilwise-he.containers.wur.nl/).
 2. **Natural‑language Question Answering** over the KG via NL → SPARQL
 3. **Benchmark** for text2KG: converting scientific text → ontology‑compliant RDF
 
