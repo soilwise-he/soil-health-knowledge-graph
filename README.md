@@ -65,16 +65,14 @@ The metrics are implemented in [`eval_graphs/graph_matching.py`](eval_graphs/gra
 
 | Metric | Description |
 | ------ | ----------- |
-| **Triple-Matching Precision** | Fraction of predicted triples that exactly match gold standard triples (case-insensitive) |
-| **Triple-Matching Recall** | Fraction of gold standard triples that are correctly predicted |
-| **Triple-Matching F1** | Harmonic mean of precision and recall for exact triple matches |
+| **Triple-Matching F1** | Harmonic mean of precision (the fraction of predicted triples that exactly match gold standard triples, case-insensitive) and recall (the fraction of gold standard triples that are correctly predicted) |
 | **G-ROUGE** | Graph-level ROUGE score treating each edge as a sentence; measures n-gram overlap between predicted and gold graphs |
 | **G-BLEU** | Graph-level BLEU score for evaluating the quality of generated triples using n-gram precision |
 | **G-BERTScore** | Semantic similarity between predicted and gold edges using contextualized BERT embeddings with optimal bipartite matching |
 | **Graph Edit Distance (GED)** | Minimum number of node/edge insertions, deletions, and substitutions needed to transform the predicted graph into the gold graph (normalized) |
 | **BIGS** | Bidirectional Graph Similarity ([Lermanda et al., ESWC 2026](https://doi.org/10.1007/978-3-032-25156-5_2)), which needs no gold graph: it compares each graph, generated or gold, with its source paragraph. Coverage is the mean cosine distance from each source sentence to its closest verbalized triple; fidelity is the mean distance from each triple to its closest sentence (all-mpnet-base-v2 embeddings; lower is better) |
 
-These metrics provide complementary views: exact matching (Precision/Recall/F1), surface-level similarity (ROUGE/BLEU), semantic similarity (BERTScore), structural similarity (GED), and alignment with the source text (BIGS).
+These metrics provide complementary views: exact matching (F1), surface-level similarity (ROUGE/BLEU), semantic similarity (BERTScore), structural similarity (GED), and alignment with the source text (BIGS).
 
 ---
 
@@ -164,53 +162,10 @@ These metrics provide complementary views: exact matching (Precision/Recall/F1),
 
 ## 🔗 Resource Availability
 
-* **Interactive Browser**: [https://soilwise-he.github.io/soil-health-knowledge-graph/](https://soilwise-he.github.io/soil-health-knowledge-graph/) (the [legacy site](https://soilwise-he.github.io/soil-health/) redirects here, preserving term fragments)
+* **Interactive Browser**: [https://soilwise-he.github.io/soil-health-knowledge-graph/](https://soilwise-he.github.io/soil-health-knowledge-graph/)
 * **SPARQL Endpoint**:  [https://sparql.soilwise.wetransform.eu/sparql/](https://sparql.soilwise.wetransform.eu/sparql/)
 * **Searchable Vocabulary Browser**:  [https://voc.soilwise-he.containers.wur.nl/](https://voc.soilwise-he.containers.wur.nl/)
 * **AgroPortal Instance**:  [https://agroportal.lirmm.fr/ontologies/SHKG](https://agroportal.lirmm.fr/ontologies/SHKG)
-
----
-
-## Build and publish the documentation
-
-The `.github/workflows/pages.yml` workflow builds documentation from
-`soil_health_SKOS.ttl`, which includes the complete SHKG ontology, using
-WIDOCO 1.4.25 and publishes it from this repository. It runs on relevant pushes
-to `main`, pull requests (build only), and manual dispatch. No external
-`widoco-action` repository or `gh-pages` branch is required.
-
-For a local build, install Java 17 and Python 3.10 or newer. No additional
-Python packages are required:
-
-```sh
-python scripts/build_widoco.py
-python -m http.server 8000 --directory build/site
-```
-
-Open `http://localhost:8000/`. The builder downloads a checksum-verified WIDOCO
-JAR into `.cache/widoco/`, applies the two rendering fixes in
-`scripts/patch_widoco_property_entries.py`, and runs WIDOCO. These fixes restore
-missing property entries and point five datatype targets to official documentation.
-Use `--java PATH` for an existing Java executable or `--jar PATH` for the original
-WIDOCO 1.4.25 JDK 17 JAR.
-
-Edit `WIDOCO_PROPERTIES` near the top of `scripts/build_widoco.py` to update
-the website metadata, including the version and dates. Each build writes these
-settings to the ignored `build/widoco.properties` file for WIDOCO to read.
-Pushing changes to the builder on `main` triggers the documentation workflow.
-
-The generated site is in `build/site/`, with an unchanged copy of `index-en.html`
-as `index.html`; the build log is `build/widoco.log`. RDF downloads use WIDOCO's
-own serializations, whose current OWL conversion omits some general RDF
-statements. The complete source graph remains in `soil_health_SKOS.ttl`.
-
-To publish, set this repository's **Settings → Pages → Source** to **GitHub
-Actions**, then push a relevant change to `main` or run the workflow manually.
-The `soilwise-he/soil-health` repository only publishes redirects for legacy
-browser paths, query strings, and term fragments;
-GitHub Pages does not provide server-side HTTP redirects for RDF clients.
-This hosting migration does not change the RDF namespace. A future w3id
-registration should target the new documentation URL and its RDF downloads.
 
 ---
 
